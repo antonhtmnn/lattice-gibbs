@@ -6,6 +6,7 @@
 #include <iostream>
 #include <iomanip>
 #include <cmath>
+#include <fstream>
 
 using std::vector;
 
@@ -175,53 +176,89 @@ static vector<double> gibbs_sampler(
 }
 
 // --------------------------- CLI ---------------------------
-// Usage:
-//   gibbs_sampler m n sigma r tail_B tau num seed B_flat(m*n row-major) c(m) x0(m)
-// Output: num lines; each line has m doubles (the lattice point after each block of tau steps)
+// Usage (two modes):
+//   1) gibbs_sampler m n sigma r tail_B tau num seed B_flat(m*n, row-major) c(m) x0(m)
+//   2) gibbs_sampler m n sigma r tail_B tau num seed data.txt
+//      where data.txt contains: B_flat (m*n doubles), then c (m), then x0 (m)
+//
+// Output: 'num' lines; each line has 'm' doubles (lattice point after each block of 'tau' steps)
 
 int main(int argc, char** argv) {
     if (argc < 9) {
         std::cerr << "Usage: " << argv[0]
-                  << " m n sigma r tail_B tau num seed B_flat(m*n) c(m) x0(m)\n";
+                  << " m n sigma r tail_B tau num seed "
+                  << "[B_flat(m*n) c(m) x0(m) ... | data.txt]\n";
         return 1;
     }
 
     int argi = 1;
 
-    int m = std::stoi(argv[argi++]);
-    int n = std::stoi(argv[argi++]);
-    double sigma = std::stod(argv[argi++]);
-    int r = std::stoi(argv[argi++]);
-    int tail_B = std::stoi(argv[argi++]);
-    int tau = std::stoi(argv[argi++]);
-    int num = std::stoi(argv[argi++]);
-    unsigned long long seed = std::stoull(argv[argi++]);
+    const int m = std::stoi(argv[argi++]);
+    const int n = std::stoi(argv[argi++]);
+    const double sigma = std::stod(argv[argi++]);
+    const int r = std::stoi(argv[argi++]);
+    const int tail_B = std::stoi(argv[argi++]);
+    const int tau = std::stoi(argv[argi++]);
+    const int num = std::stoi(argv[argi++]);
+    const unsigned long long seed = std::stoull(argv[argi++]);
 
-    int expected_tail = m * n + m + m;  // B_flat + c + x0
-    if (argc != 9 + expected_tail) {
+    // Either exactly one file (argc == 10) OR the long numeric list (argc == 9 + expected_tail)
+    const int expected_tail = m * n + m + m; // B_flat + c + x0
+    const bool use_file = (argc == 10);
+
+    std::ifstream fin;
+    if (use_file) {
+        fin.open(argv[argi++]);
+        if (!fin) {
+            std::cerr << "Failed to open input file.\n";
+            return 3;
+        }
+    } else if (argc != 9 + expected_tail) {
         std::cerr << "Expected " << expected_tail
-                  << " trailing numeric args (B_flat, c, x0), got "
+                  << " trailing numeric args (B_flat, c, x0) or a single data file, got "
                   << (argc - 9) << "\n";
         return 2;
     }
 
     // Read B in row-major
     vector<vector<double>> B(m, vector<double>(n, 0.0));
-    for (int row = 0; row < m; ++row) {
-        for (int col = 0; col < n; ++col) {
-            B[row][col] = std::stod(argv[argi++]);
+    if (use_file) {
+        for (int row = 0; row < m; ++row) {
+            for (int col = 0; col < n; ++col) {
+                if (!(fin >> B[row][col])) {
+                    std::cerr << "Bad file format while reading B.\n";
+                    return 4;
+                }
+            }
+        }
+    } else {
+        for (int row = 0; row < m; ++row) {
+            for (int col = 0; col < n; ++col) {
+                B[row][col] = std::stod(argv[argi++]);
+            }
         }
     }
 
     // Read c and x0
     vector<double> c(m, 0.0);
     vector<double> x(m, 0.0);
-    
-    for (int i = 0; i < m; ++i) {
-        c[i] = std::stod(argv[argi++]);
-    }
-    for (int i = 0; i < m; ++i) {
-        x[i] = std::stod(argv[argi++]);
+
+    if (use_file) {
+        for (int i = 0; i < m; ++i) {
+            if (!(fin >> c[i])) {
+                std::cerr << "Bad file format while reading c.\n";
+                return 5;
+            }
+        }
+        for (int i = 0; i < m; ++i) {
+            if (!(fin >> x[i])) {
+                std::cerr << "Bad file format while reading x0.\n";
+                return 6;
+            }
+        }
+    } else {
+        for (int i = 0; i < m; ++i) c[i] = std::stod(argv[argi++]);
+        for (int i = 0; i < m; ++i) x[i] = std::stod(argv[argi++]);
     }
 
     std::mt19937_64 rng(seed);
@@ -234,9 +271,7 @@ int main(int argc, char** argv) {
         x = x_new;
 
         for (int i = 0; i < m; ++i) {
-            if (i > 0) {
-                std::cout << ' ';
-            }
+            if (i > 0) std::cout << ' ';
             std::cout << x[i];
         }
         std::cout << '\n';
