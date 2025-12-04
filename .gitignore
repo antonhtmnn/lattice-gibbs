@@ -3,3 +3,5 @@ build/
 .venv/
 instances/
 tmp/
+/code/results/raw
+__pycache__/
