@@ -197,7 +197,7 @@ void run_gibbs_baseline(
     const int num_chains  = std::max(1, params.num_chains);
     const int num_samples = std::max(1, params.num_samples);
 
-    // Optional: prepare storage
+    // Prepare storage
     if (samples_out) {
         samples_out->clear();
         samples_out->reserve(static_cast<std::size_t>(num_chains) *

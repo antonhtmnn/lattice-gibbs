@@ -1,7 +1,6 @@
 from pathlib import Path
 import json
 import subprocess
-
 import numpy as np
 import pandas as pd
 
@@ -57,8 +56,8 @@ def run_single_benchmark(
     """
     Run the benchmark for a given sampler and configuration and return the JSON as dict.
 
-    collect_samples: if True, the C++ binary will write all samples to a file
-                     and this function will load them as a NumPy array.
+    collect_samples: if True, the C++ binary 'gibbs_bench' writes samples to a file which is
+                     loaded into a NumPy array and returned as res["samples"].
     """
     m, n = B.shape
     data_file = RAW_DIR / f"data_m{m}_n{n}_{sampler}_seed{seed}{('_'+tag) if tag else ''}.txt"

@@ -16,7 +16,7 @@ using Samples = std::vector<Vector>;
 static void usage(const char* prog) {
     std::cerr
         << "Usage: " << prog
-        << " sampler m n sigma r tail_B tau num_samples num_chains seed [data.txt]\n"
+        << " sampler m n sigma r tail_B tau num_samples num_chains seed [data.txt] [samples.txt]\n"
         << "  sampler      : baseline | omp_cpu | omp_gpu | ...\n"
         << "  m, n         : lattice dimension (rows, cols of B)\n"
         << "  sigma        : smoothing parameter\n"
@@ -27,7 +27,8 @@ static void usage(const char* prog) {
         << "  num_chains   : number of independent chains\n"
         << "  seed         : RNG seed (unsigned long long)\n"
         << "  data.txt     : optional; if given, read B,c,x0 from file\n"
-        << "                 layout: B(m*n) row-major, then c(m), then x0(m)\n";
+        << "                 layout: B(m*n) row-major, then c(m), then x0(m)\n"
+        << "  samples.txt  : optional; if given, store recorded samples in this file\n";
 }
 
 static void read_data_from_file(
@@ -67,7 +68,7 @@ static void read_data_from_file(
 }
 
 int main(int argc, char** argv) {
-    if (argc < 10 + 1) { // sampler + 9 mandatory args
+    if (argc < 1 + 10) {
         usage(argv[0]);
         return 1;
     }
@@ -156,8 +157,7 @@ int main(int argc, char** argv) {
         // Benchmark
         using clock = std::chrono::steady_clock;
         auto t0 = clock::now();
-        Vector x = x0;
-        sampler_fn(B, c, x, params, rng, samples_ptr);
+        sampler_fn(B, c, x0, params, rng, samples_ptr);
         auto t1 = clock::now();
 
         // Calculate benchmark metrics

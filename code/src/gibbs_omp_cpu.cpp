@@ -6,8 +6,8 @@
 #include <iostream>
 #include <iomanip>
 #include <cmath>
-#include <omp.h>
 #include <fstream>
+#include <omp.h>
 
 using std::vector;
 
@@ -206,7 +206,7 @@ void run_gibbs_omp_cpu(
     const int num_chains  = std::max(1, params.num_chains);
     const int num_samples = std::max(1, params.num_samples);
 
-    // Optional: pre-allocate storage (not thread-safe to push_back from multiple threads)
+    // Pre-allocate storage (not thread-safe to push_back from multiple threads)
     std::vector<std::vector<double>>* out = samples_out;
     if (out) {
         out->clear();
@@ -223,7 +223,7 @@ void run_gibbs_omp_cpu(
 
     #pragma omp parallel for
     for (int chain = 0; chain < num_chains; ++chain) {
-        std::vector<double> x = x0;  // thread-local copy
+        std::vector<double> x = x0; // thread-local copy
         auto& crng = chain_rngs[chain];
 
         for (int s = 0; s < num_samples; ++s) {

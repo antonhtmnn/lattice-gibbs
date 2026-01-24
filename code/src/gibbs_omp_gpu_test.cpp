@@ -6,8 +6,8 @@
 #include <iostream>
 #include <iomanip>
 #include <cmath>
-#include <omp.h>
 #include <fstream>
+#include <omp.h>
 
 using std::vector;
 
@@ -158,19 +158,14 @@ void run_gibbs_omp_gpu_test(
         throw std::runtime_error("samples_out is not implemented for GPU sampler yet");
     }
 
-    // Host-side precompute (shared across all chains)
+    // Host: precompute
     Precomp pc = precompute(B, params.sigma, params.tail_B, params.r);
 
-    // Flatten columns B[:,i] (pc.cols is n x m)
+    // Host: flatten columns once for device-friendly access: cols_flat[i*m + row] = b_i[row]
+    vector<double> cols_flat = flatten_cols(pc.cols);
     const int NM = pc.n * pc.m;
-    vector<double> cols_flat(NM);
-    for (int i = 0; i < pc.n; ++i) {
-        for (int row = 0; row < pc.m; ++row) {
-            cols_flat[(size_t)i * (size_t)pc.m + (size_t)row] = pc.cols[i][row];
-        }
-    }
 
-    // Flatten states for all chains: x_flat[c*m + row], r_flat[c*m + row]
+    // Host: flatten states for all chains: x_flat[c*m + row], r_flat[c*m + row]
     const int CM = num_chains * m;
     vector<double> x_flat(CM);
     vector<double> r_flat(CM);

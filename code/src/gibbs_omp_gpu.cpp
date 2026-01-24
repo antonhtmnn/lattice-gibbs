@@ -6,8 +6,8 @@
 #include <iostream>
 #include <iomanip>
 #include <cmath>
-#include <omp.h>
 #include <fstream>
+#include <omp.h>
 
 using std::vector;
 
@@ -147,20 +147,20 @@ static vector<double> gibbs_sampler(
     const int m = (int)B.size();
     const int n = (int)B[0].size();
 
-    // Host-side precompute
+    // Host: precompute
     Precomp pc = precompute(B, sigma, tail_B, r);
 
-    // Flatten columns once for device-friendly access: cols_flat[i*m + row] = b_i[row]
+    // Host: flatten columns once for device-friendly access: cols_flat[i*m + row] = b_i[row]
     vector<double> cols_flat = flatten_cols(pc.cols);
     const size_t NM = (size_t)n * (size_t)m;
 
-    // State and residual (r = c - x) on host
+    // Host: compute state and residual: r = c - x
     vector<double> x = x0;
     vector<double> rvec = c;
     #pragma omp simd
     for (int i = 0; i < m; ++i) rvec[i] -= x[i];
 
-    // Raw pointers for OpenMP mapping (to avoid STL on device)
+    // Raw pointers for OpenMP mapping
     double*       x_ptr    = x.data();
     double*       r_ptr    = rvec.data();
     const double* cols_ptr = cols_flat.data();
@@ -192,9 +192,12 @@ static vector<double> gibbs_sampler(
 
                 int j_star = 0;
                 double best = std::numeric_limits<double>::infinity();
-                for (int jj = 0; jj < r; ++jj) {
-                    const double cand = std::fabs(k - (double)jj / (double)r);
-                    if (cand < best) { best = cand; j_star = jj; }
+                for (int j = 0; j < r; ++j) {
+                    const double cand = std::fabs(k - (double)j / (double)r);
+                    if (cand < best) {
+                        best = cand;
+                        j_star = j;
+                    }
                 }
                 const int idx   = sample_from_probabilities(pc.tables[i][j_star], rng);
                 const int t_off = pc.offsets[idx];
@@ -238,7 +241,7 @@ void run_gibbs_omp_gpu(
     const int num_chains  = std::max(1, params.num_chains);
     const int num_samples = std::max(1, params.num_samples);
 
-    // Optional: prepare storage for samples
+    // Prepare storage for samples
     if (samples_out) {
         samples_out->clear();
         samples_out->reserve(
