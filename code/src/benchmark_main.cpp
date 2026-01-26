@@ -142,8 +142,6 @@ int main(int argc, char** argv) {
             sampler_fn = &run_gibbs_omp_cpu;
         } else if (sampler_name == "omp_gpu") {
             sampler_fn = &run_gibbs_omp_gpu;
-        } else if (sampler_name == "omp_gpu_test") {
-            sampler_fn = &run_gibbs_omp_gpu_test;
         } else {
             throw std::runtime_error("Unknown sampler: " + sampler_name);
         }

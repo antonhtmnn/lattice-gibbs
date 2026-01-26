@@ -12,5 +12,4 @@ add_executable(gibbs_bench
     src/gibbs_baseline.cpp
     src/gibbs_omp_cpu.cpp
     src/gibbs_omp_gpu.cpp
-    src/gibbs_omp_gpu_test.cpp
 )
