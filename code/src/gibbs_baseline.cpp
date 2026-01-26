@@ -115,48 +115,37 @@ static Precomp precompute(const vector<vector<double>>& B, double sigma, int tai
 // --------------------------- Sampler ---------------------------
 
 static vector<double> gibbs_sampler(
-    const vector<vector<double>>& B,
-    double sigma,
+    const Precomp& pc,
     const vector<double>& c,
     const vector<double>& x0,
     int tau,
-    int tail_B,
-    int r,
     std::mt19937_64& rng
 ) {
-    int m = static_cast<int>(B.size());
-    int n = static_cast<int>(B[0].size());
-
-    Precomp pc = precompute(B, sigma, tail_B, r);
-
-    vector<double> x = x0; // current lattice point in R^m
-
+    const int m = pc.m;
+    const int n = pc.n;
+    vector<double> x = x0;
+    vector<double> c_minus_x(m);
     std::uniform_int_distribution<int> pick_coord(0, n - 1);
 
     for (int step = 0; step < tau; ++step) {
-        int i = pick_coord(rng); // choose coordinate
+        int i = pick_coord(rng);
 
         const vector<double>& bi = pc.cols[i];
         double bi2 = pc.norms2[i];
 
         // d = ((c - x) * b_i) / (b_i * b_i)
-        vector<double> c_minus_x(m);
-        for (int t = 0; t < m; ++t) {
-            c_minus_x[t] = c[t] - x[t];
-        }
+        for (int t = 0; t < m; ++t) c_minus_x[t] = c[t] - x[t];
         double d = dot(c_minus_x, bi) / bi2;
+        
         double floor_d = std::floor(d);
         double k = d - floor_d;
 
         // j* = argmin_j |k - j/r| for j=0,...,r-1
         int j_star = 0;
         double best = std::numeric_limits<double>::infinity();
-        for (int j = 0; j < r; ++j) {
-            double cand = std::fabs(k - (static_cast<double>(j) / static_cast<double>(r)));
-            if (cand < best) {
-                best = cand;
-                j_star = j;
-            }
+        for (int j = 0; j < pc.r; ++j) {
+            double cand = std::fabs(k - (static_cast<double>(j) / static_cast<double>(pc.r)));
+            if (cand < best) { best = cand; j_star = j; }
         }
 
         // sample offset t from table[i][j_star]
@@ -166,9 +155,7 @@ static vector<double> gibbs_sampler(
         // x <- x + (floor(d) + t) * b_i
         double delta = floor_d + static_cast<double>(t_off);
         if (delta != 0.0) {
-            for (int row = 0; row < m; ++row) {
-                x[row] += delta * bi[row];
-            }
+            for (int row = 0; row < m; ++row) x[row] += delta * bi[row];
         }
     }
 
@@ -204,6 +191,9 @@ void run_gibbs_baseline(
                              static_cast<std::size_t>(num_samples));
     }
 
+    // Precompute
+    const Precomp pc = precompute(B, params.sigma, params.tail_B, params.r);
+
     for (int chain = 0; chain < num_chains; ++chain) {
         std::vector<double> x = x0;
 
@@ -212,13 +202,10 @@ void run_gibbs_baseline(
 
         for (int s = 0; s < num_samples; ++s) {
             x = gibbs_sampler(
-                B,
-                params.sigma,
+                pc,
                 c,
                 x,
                 params.tau,
-                params.tail_B,
-                params.r,
                 chain_rng
             );
 
