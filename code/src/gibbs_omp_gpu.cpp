@@ -7,6 +7,7 @@
 #include <iomanip>
 #include <cmath>
 #include <fstream>
+#include <cstdint>
 #include <omp.h>
 
 using std::vector;
@@ -15,6 +16,7 @@ using std::vector;
 
 static double dot(const vector<double>& a, const vector<double>& b) {
     double s = 0.0;
+
     #pragma omp simd reduction(+:s)
     for (size_t i = 0; i < a.size(); ++i) {
         s += a[i] * b[i];
@@ -22,26 +24,12 @@ static double dot(const vector<double>& a, const vector<double>& b) {
     return s;
 }
 
-static int sample_from_probabilities(const vector<double>& p, std::mt19937_64& rng) {
-    // assumes p is normalized (sum = 1)
-    std::uniform_real_distribution<double> U(0.0, 1.0);
-    double u = U(rng);
-    double accum = 0.0;
-
-    for (size_t i = 0; i < p.size(); ++i) {
-        accum += p[i];
-        if (u <= accum) {
-            return static_cast<int>(i);
-        }
-    }
-
-    return static_cast<int>(p.size() - 1);
-}
-
 static vector<double> flatten_cols(const vector<vector<double>>& cols) {
     const int n = (int)cols.size();
     const int m = (int)cols[0].size();
+
     vector<double> flat((size_t)n * m);
+
     #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
         const double* src = cols[i].data();
@@ -134,89 +122,148 @@ static Precomp precompute(const vector<vector<double>>& B, double sigma, int tai
 
 // --------------------------- Sampler ---------------------------
 
-static vector<double> gibbs_sampler(
-    const vector<vector<double>>& B,
-    double sigma,
-    const vector<double>& c,
-    const vector<double>& x0,
+static vector<double> flatten_tables(const Precomp& pc) {
+    const int n = pc.n;
+    const int r = pc.r;
+    const size_t L = pc.offsets.size();
+
+    vector<double> flat((size_t)n * (size_t)r * L);
+
+    #pragma omp parallel for collapse(2) schedule(static)
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < r; ++j) {
+            const double* src = pc.tables[i][j].data();
+            double* dst = flat.data() + ((size_t)i * (size_t)r + (size_t)j) * L;
+            for (size_t k = 0; k < L; ++k) dst[k] = src[k];
+        }
+    }
+    return flat;
+}
+
+#pragma omp declare target
+static inline uint64_t xorshift64star(uint64_t& x) {
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    return x * 2685821657736338717ULL;
+}
+
+static inline int rand_int(uint64_t& x, int bound) {
+    return (int)(xorshift64star(x) % (uint64_t)bound);
+}
+
+static inline double rand_u01(uint64_t& x) {
+    // Generate a uniform double in [0, 1) from a 64-bit RNG output.
+    // A IEEE-754 double has 53 bits of precision, so we keep the top 53 bits (drop 11 LSBs)
+    // and scale by 2^-53.
+    const uint64_t r = xorshift64star(x);
+    return (double)(r >> 11) * (1.0 / 9007199254740992.0);
+}
+#pragma omp end declare target
+
+static void gibbs_gpu_multi(
+    int num_chains,
+    int num_samples,
     int tau,
-    int tail_B,
-    int r,
-    std::mt19937_64& rng
+    int m, int n, int r, int L,
+    const double* cols_ptr,  // [n*m]
+    const double* norms_ptr, // [n]
+    const int*    offs_ptr,  // [L]
+    const double* tab_ptr,   // [n*r*L]
+    double* x_ptr,           // [num_chains*m] (in/out)
+    double* rv_ptr,          // [num_chains*m] (in/out), residual r = c - x
+    uint64_t* seed_ptr,      // [num_chains] (in/out)
+    double* out_ptr          // [num_chains*num_samples*m] (optional, can be nullptr)
 ) {
-    const int m = (int)B.size();
-    const int n = (int)B[0].size();
-
-    // Host: precompute
-    Precomp pc = precompute(B, sigma, tail_B, r);
-
-    // Host: flatten columns once for device-friendly access: cols_flat[i*m + row] = b_i[row]
-    vector<double> cols_flat = flatten_cols(pc.cols);
-    const size_t NM = (size_t)n * (size_t)m;
-
-    // Host: compute state and residual: r = c - x
-    vector<double> x = x0;
-    vector<double> rvec = c;
-    #pragma omp simd
-    for (int i = 0; i < m; ++i) rvec[i] -= x[i];
-
-    // Raw pointers for OpenMP mapping
-    double*       x_ptr    = x.data();
-    double*       r_ptr    = rvec.data();
-    const double* cols_ptr = cols_flat.data();
-
-    std::uniform_int_distribution<int> pick_coord(0, n - 1);
-
-    // Keep big arrays resident on device across all Gibbs steps.
-    #pragma omp target data map(to: cols_ptr[0:NM]) map(tofrom: x_ptr[0:m], r_ptr[0:m])
+    // Launch an OpenMP target kernel on the device: one team per chain, up to 256 threads per team
+    #pragma omp target teams num_teams(num_chains) thread_limit(256) \
+    is_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, x_ptr, rv_ptr, seed_ptr, out_ptr)
     {
-        #pragma omp target data use_device_addr(x_ptr, r_ptr, cols_ptr)
+        const int chain = omp_get_team_num();
+        if (chain >= num_chains) return;
+
+        // Chain's 'data region' + RNG
+        double* xch  = x_ptr  + (size_t)chain * (size_t)m;
+        double* rch  = rv_ptr + (size_t)chain * (size_t)m;
+        uint64_t state = seed_ptr[chain];
+
+        // Shared temporaries across threads
+        int i_sel = 0;
+        double bi2 = 1.0;
+        double num = 0.0;
+        double delta = 0.0;
+
+        #pragma omp parallel
         {
-            for (int step = 0; step < tau; ++step) {
+            for (int s = 0; s < num_samples; ++s) {
+                for (int step = 0; step < tau; ++step) {
 
-                // Host: choose coordinate and fetch scalar norm
-                const int i = pick_coord(rng);
-                const double bi2 = pc.norms2[i];
-
-                // Device: num = <rvec, b_i>
-                double num = 0.0;
-                #pragma omp target teams loop reduction(+:num) is_device_ptr(r_ptr, cols_ptr)
-                for (int t = 0; t < m; ++t) {
-                    num += r_ptr[t] * cols_ptr[(size_t)i * (size_t)m + (size_t)t];
-                }
-
-                // Host: compute delta via tables + RNG (sequential)
-                const double d       = num / bi2;
-                const double floor_d = std::floor(d);
-                const double k       = d - floor_d;
-
-                int j_star = 0;
-                double best = std::numeric_limits<double>::infinity();
-                for (int j = 0; j < r; ++j) {
-                    const double cand = std::fabs(k - (double)j / (double)r);
-                    if (cand < best) {
-                        best = cand;
-                        j_star = j;
+                    // 1) Choose coordinate (1 thread)
+                    #pragma omp single
+                    {
+                        i_sel = rand_int(state, n);
+                        bi2   = norms_ptr[i_sel];
                     }
-                }
-                const int idx   = sample_from_probabilities(pc.tables[i][j_star], rng);
-                const int t_off = pc.offsets[idx];
-                const double delta = floor_d + (double)t_off;
 
-                // Device: x += delta * b_i ; r -= delta * b_i (to keep r = c - x)
-                if (delta != 0.0) {
-                    #pragma omp target teams loop is_device_ptr(x_ptr, r_ptr, cols_ptr)
+                    // 2) Compute num = <r, b_i> (in parallel)
+                    #pragma omp single
+                    { num = 0.0; }
+                    #pragma omp barrier
+
+                    #pragma omp for reduction(+:num)
+                    for (int t = 0; t < m; ++t) {
+                        num += rch[t] * cols_ptr[(size_t)i_sel * (size_t)m + (size_t)t];
+                    }
+
+                    // 3) Compute delta via tables + RNG (on 1 thread)
+                    #pragma omp single
+                    {
+                        const double d       = num / bi2;
+                        const double floor_d = floor(d);
+                        const double k       = d - floor_d;
+
+                        int j_star = 0;
+                        double best = 1e300;
+                        for (int j = 0; j < r; ++j) {
+                            const double cand = fabs(k - (double)j / (double)r);
+                            if (cand < best) { best = cand; j_star = j; }
+                        }
+
+                        const double* p = tab_ptr + (((size_t)i_sel * (size_t)r + (size_t)j_star) * (size_t)L);
+
+                        const double u = rand_u01(state);
+                        double accum = 0.0;
+                        int idx = L - 1;
+                        for (int kk = 0; kk < L; ++kk) {
+                            accum += p[kk];
+                            if (u <= accum) { idx = kk; break; }
+                        }
+
+                        const int t_off = offs_ptr[idx];
+                        delta = floor_d + (double)t_off;
+                    }
+
+                    // 4) Update x and r (in parallel)
+                    #pragma omp for
                     for (int row = 0; row < m; ++row) {
-                        const double add = delta * cols_ptr[(size_t)i * (size_t)m + (size_t)row];
-                        x_ptr[row] += add;
-                        r_ptr[row] -= add;
+                        const double add = delta * cols_ptr[(size_t)i_sel * (size_t)m + (size_t)row];
+                        xch[row] += add;
+                        rch[row] -= add;
                     }
+                }
+
+                // 5) Store samples (in parallel; optional)
+                if (out_ptr) {
+                    double* out = out_ptr + ((size_t)chain * (size_t)num_samples + (size_t)s) * (size_t)m;
+                    #pragma omp for
+                    for (int row = 0; row < m; ++row) out[row] = xch[row];
                 }
             }
-        } // use_device_addr
-    } // target data
 
-    return x;
+            #pragma omp single
+            { seed_ptr[chain] = state; }
+        }
+    }
 }
 
 // --------------------------- Wrapper ---------------------------
@@ -241,34 +288,83 @@ void run_gibbs_omp_gpu(
     const int num_chains  = std::max(1, params.num_chains);
     const int num_samples = std::max(1, params.num_samples);
 
-    // Prepare storage for samples
-    if (samples_out) {
-        samples_out->clear();
-        samples_out->reserve(
-            static_cast<std::size_t>(num_chains) *
-            static_cast<std::size_t>(num_samples)
-        );
+    // 1) Precompute
+    Precomp pc = precompute(B, params.sigma, params.tail_B, params.r);
+
+    // 2) Flatten for device
+    vector<double> cols_flat = flatten_cols(pc.cols);          // [n*m]
+    vector<double> tab_flat  = flatten_tables(pc);             // [n*r*L]
+    const int L = (int)pc.offsets.size();
+
+    // 3) Set up data for multi-team execution (each chain has its own 'data region' + RNG)
+    vector<double> x_all((size_t)num_chains * (size_t)m);      // [num_chains*m]
+    vector<double> r_all((size_t)num_chains * (size_t)m);      // [num_chains*m]
+    for (int ch = 0; ch < num_chains; ++ch) {
+        for (int row = 0; row < m; ++row) {
+            x_all[(size_t)ch*m + row] = x0[row];
+            r_all[(size_t)ch*m + row] = c[row] - x0[row];
+        }
     }
 
-    for (int chain = 0; chain < num_chains; ++chain) {
-        std::vector<double> x = x0;
-        std::mt19937_64 chain_rng(rng());
+    vector<uint64_t> seeds(num_chains);
+    for (int ch = 0; ch < num_chains; ++ch) seeds[ch] = (uint64_t)rng();
 
-        for (int s = 0; s < num_samples; ++s) {
-            x = gibbs_sampler(
-                B,
-                params.sigma,
-                c,
-                x,
-                params.tau,
-                params.tail_B,
-                params.r,
-                chain_rng
-            );
+    // 4) Flatten output to [num_chains*num_samples*m] (optional)
+    vector<double> out_flat;
+    if (samples_out) out_flat.resize((size_t)num_chains * (size_t)num_samples * (size_t)m);
 
-            if (samples_out) {
-                samples_out->push_back(x);
+    // 5) Set up raw ptrs
+    double* x_ptr = x_all.data();
+    double* r_ptr = r_all.data();
+    uint64_t* seed_ptr = seeds.data();
+
+    const double* cols_ptr  = cols_flat.data();
+    const double* norms_ptr = pc.norms2.data();
+    const int*    offs_ptr  = pc.offsets.data();
+    const double* tab_ptr   = tab_flat.data();
+
+    double* out_ptr = samples_out ? out_flat.data() : nullptr;
+
+    const size_t NM = (size_t)n * (size_t)m;
+    const size_t NT = (size_t)n * (size_t)pc.r * (size_t)L;
+    const size_t NC = (size_t)num_chains * (size_t)m;
+    const size_t OUT = (size_t)num_chains * (size_t)num_samples * (size_t)m;
+
+    // 6) Offload
+    if (samples_out) {
+        #pragma omp target data \
+            map(to: cols_ptr[0:NM], norms_ptr[0:n], offs_ptr[0:L], tab_ptr[0:NT]) \
+            map(tofrom: x_ptr[0:NC], r_ptr[0:NC], seed_ptr[0:num_chains]) \
+            map(from: out_ptr[0:OUT]) \
+            use_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, x_ptr, r_ptr, seed_ptr, out_ptr)
+        {
+            gibbs_gpu_multi(num_chains, num_samples, params.tau,
+                           m, n, pc.r, L,
+                           cols_ptr, norms_ptr, offs_ptr, tab_ptr,
+                           x_ptr, r_ptr, seed_ptr, out_ptr);
+        }
+
+        // Convert out_flat to samples_out (vector<vector<double>>)
+        samples_out->clear();
+        samples_out->resize((size_t)num_chains * (size_t)num_samples, vector<double>(m));
+        for (int ch = 0; ch < num_chains; ++ch) {
+            for (int s = 0; s < num_samples; ++s) {
+                auto& dst = (*samples_out)[(size_t)ch * (size_t)num_samples + (size_t)s];
+                const double* src = out_flat.data() + ((size_t)ch * (size_t)num_samples + (size_t)s) * (size_t)m;
+                for (int row = 0; row < m; ++row) dst[row] = src[row];
             }
+        }
+    } else {
+        // If we do not store the samples: map without out_ptr and call with out_ptr=nullptr
+        #pragma omp target data \
+            map(to: cols_ptr[0:NM], norms_ptr[0:n], offs_ptr[0:L], tab_ptr[0:NT]) \
+            map(tofrom: x_ptr[0:NC], r_ptr[0:NC], seed_ptr[0:num_chains]) \
+            use_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, x_ptr, r_ptr, seed_ptr)
+        {
+            gibbs_gpu_multi(num_chains, num_samples, params.tau,
+                           m, n, pc.r, L,
+                           cols_ptr, norms_ptr, offs_ptr, tab_ptr,
+                           x_ptr, r_ptr, seed_ptr, nullptr);
         }
     }
 }
