@@ -10,6 +10,7 @@ struct GibbsParams {
     int tau;
     int num_samples; // Number of recorded samples per chain
     int num_chains; // Number of independent chains to run
+    int thinning = 1; // keep every thinning-th sample after burn-in
 };
 
 void run_gibbs_baseline(

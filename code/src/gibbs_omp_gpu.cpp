@@ -8,6 +8,7 @@
 #include <cmath>
 #include <fstream>
 #include <cstdint>
+#include <algorithm>
 #include <omp.h>
 
 using std::vector;
@@ -165,6 +166,7 @@ static void gibbs_gpu_multi(
     int num_chains,
     int num_samples,
     int tau,
+    int thinning,
     int m, int n, int r, int L,
     const double* cols_ptr,  // [n*m]
     const double* norms_ptr, // [n]
@@ -195,8 +197,11 @@ static void gibbs_gpu_multi(
 
         #pragma omp parallel
         {
+            // Semantics: before sample 0 -> tau steps; before sample s>0 -> thinning steps
+            int steps_before = tau;
+
             for (int s = 0; s < num_samples; ++s) {
-                for (int step = 0; step < tau; ++step) {
+                for (int step = 0; step < steps_before; ++step) {
 
                     // 1) Choose coordinate (1 thread)
                     #pragma omp single
@@ -258,6 +263,9 @@ static void gibbs_gpu_multi(
                     #pragma omp for
                     for (int row = 0; row < m; ++row) out[row] = xch[row];
                 }
+
+                // After first sample, switch to thinning steps between samples
+                steps_before = thinning;
             }
 
             #pragma omp single
@@ -338,7 +346,7 @@ void run_gibbs_omp_gpu(
             map(from: out_ptr[0:OUT]) \
             use_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, x_ptr, r_ptr, seed_ptr, out_ptr)
         {
-            gibbs_gpu_multi(num_chains, num_samples, params.tau,
+            gibbs_gpu_multi(num_chains, num_samples, params.tau, params.thinning,
                            m, n, pc.r, L,
                            cols_ptr, norms_ptr, offs_ptr, tab_ptr,
                            x_ptr, r_ptr, seed_ptr, out_ptr);
@@ -361,7 +369,7 @@ void run_gibbs_omp_gpu(
             map(tofrom: x_ptr[0:NC], r_ptr[0:NC], seed_ptr[0:num_chains]) \
             use_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, x_ptr, r_ptr, seed_ptr)
         {
-            gibbs_gpu_multi(num_chains, num_samples, params.tau,
+            gibbs_gpu_multi(num_chains, num_samples, params.tau, params.thinning,
                            m, n, pc.r, L,
                            cols_ptr, norms_ptr, offs_ptr, tab_ptr,
                            x_ptr, r_ptr, seed_ptr, nullptr);

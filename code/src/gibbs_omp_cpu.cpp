@@ -7,6 +7,7 @@
 #include <iomanip>
 #include <cmath>
 #include <fstream>
+#include <algorithm>
 #include <omp.h>
 
 using std::vector;
@@ -120,20 +121,27 @@ static Precomp precompute(const vector<vector<double>>& B, double sigma, int tai
 
 // --------------------------- Sampler ---------------------------
 
-static vector<double> gibbs_sampler(
+static void gibbs_sampler(
     const Precomp& pc,
     const vector<double>& c,
-    const vector<double>& x0,
+    vector<double>& x,
     int tau,
-    std::mt19937_64& rng
+    int num_samples,
+    int thinning,
+    std::mt19937_64& rng,
+    vector<vector<double>>* out,
+    std::size_t out_base
 ) {
+    if (tau < 0) throw std::runtime_error("tau must be >= 0");
+    if (num_samples <= 0) return;
+    if (thinning <= 0) throw std::runtime_error("thinning must be positive");
+
     const int m = pc.m;
     const int n = pc.n;
-    vector<double> x = x0;
     vector<double> c_minus_x(m);
     std::uniform_int_distribution<int> pick_coord(0, n - 1);
 
-    for (int step = 0; step < tau; ++step) {
+    auto one_gibbs_step = [&]() {
         int i = pick_coord(rng);
 
         const vector<double>& bi = pc.cols[i];
@@ -147,7 +155,7 @@ static vector<double> gibbs_sampler(
         double floor_d = std::floor(d);
         double k = d - floor_d;
 
-        // j* = argmin_j |k - j/r| für j=0,...,r-1
+        // j* = argmin_j |k - j/r| for j=0,...,r-1
         int j_star = 0;
         double best = std::numeric_limits<double>::infinity();
         for (int j = 0; j < pc.r; ++j) {
@@ -155,7 +163,7 @@ static vector<double> gibbs_sampler(
             if (cand < best) { best = cand; j_star = j; }
         }
 
-        // sample offset t from table[i][j_star]
+        // Sample offset t from table[i][j_star]
         int idx = sample_from_probabilities(pc.tables[i][j_star], rng);
         int t_off = pc.offsets[idx];
 
@@ -165,9 +173,25 @@ static vector<double> gibbs_sampler(
             #pragma omp simd
             for (int row = 0; row < m; ++row) x[row] += delta * bi[row];
         }
+    };
+
+    // 1) Burn-in once
+    for (int step = 0; step < tau; ++step) {
+        one_gibbs_step();
     }
 
-    return x;
+    // 2) Collect samples: first immediately after burn-in, then every "thinning" steps
+    if (out) {
+        (*out)[out_base + 0] = x;
+    }
+    for (int s = 1; s < num_samples; ++s) {
+        for (int t = 0; t < thinning; ++t) {
+            one_gibbs_step();
+        }
+        if (out) {
+            (*out)[out_base + static_cast<std::size_t>(s)] = x;
+        }
+    }
 }
 
 // --------------------------- Wrapper ---------------------------
@@ -215,21 +239,19 @@ void run_gibbs_omp_cpu(
         std::vector<double> x = x0; // thread-local copy
         auto& crng = chain_rngs[chain];
 
-        for (int s = 0; s < num_samples; ++s) {
-            x = gibbs_sampler(
-                pc,
-                c,
-                x,
-                params.tau,
-                crng
-            );
+        const std::size_t base =
+            static_cast<std::size_t>(chain) * static_cast<std::size_t>(num_samples);
 
-            if (out) {
-                std::size_t idx =
-                    static_cast<std::size_t>(chain) * num_samples +
-                    static_cast<std::size_t>(s);
-                (*out)[idx] = x;
-            }
-        }
+        gibbs_sampler(
+            pc,
+            c,
+            x,
+            params.tau,
+            num_samples,
+            params.thinning,
+            crng,
+            out,
+            base
+        );
     }
 }

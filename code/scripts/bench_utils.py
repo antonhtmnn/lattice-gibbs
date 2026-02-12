@@ -49,6 +49,7 @@ def run_single_benchmark(
     tau: int,
     num_samples: int,
     num_chains: int = 1,
+    thinning: int = 1,
     seed: int,
     tag: str = "",
     collect_samples: bool = False,
@@ -78,6 +79,7 @@ def run_single_benchmark(
         str(tau),
         str(num_samples),
         str(num_chains),
+        str(thinning),
         str(seed),
         str(data_file),
     ]

@@ -16,15 +16,16 @@ using Samples = std::vector<Vector>;
 static void usage(const char* prog) {
     std::cerr
         << "Usage: " << prog
-        << " sampler m n sigma r tail_B tau num_samples num_chains seed [data.txt] [samples.txt]\n"
+        << " sampler m n sigma r tail_B tau num_samples num_chains thinning seed [data.txt] [samples.txt]\n"
         << "  sampler      : baseline | omp_cpu | omp_gpu | ...\n"
         << "  m, n         : lattice dimension (rows, cols of B)\n"
         << "  sigma        : smoothing parameter\n"
         << "  r            : refinement parameter\n"
         << "  tail_B       : truncation parameter B (must be even)\n"
-        << "  tau          : Gibbs steps per recorded sample\n"
+        << "  tau          : burn-in steps per chain\n"
         << "  num_samples  : number of recorded samples per chain\n"
         << "  num_chains   : number of independent chains\n"
+        << "  thinning     : keep every thinning-th sample after burn-in\n"
         << "  seed         : RNG seed (unsigned long long)\n"
         << "  data.txt     : optional; if given, read B,c,x0 from file\n"
         << "                 layout: B(m*n) row-major, then c(m), then x0(m)\n"
@@ -68,7 +69,7 @@ static void read_data_from_file(
 }
 
 int main(int argc, char** argv) {
-    if (argc < 1 + 10) {
+    if (argc < 1 + 11) {
         usage(argv[0]);
         return 1;
     }
@@ -85,6 +86,7 @@ int main(int argc, char** argv) {
         int tau = std::stoi(argv[argi++]);
         int num_samples = std::stoi(argv[argi++]);
         int num_chains  = std::stoi(argv[argi++]);
+        int thinning    = std::stoi(argv[argi++]);
         unsigned long long seed = std::stoull(argv[argi++]);
 
         std::string data_file;
@@ -123,6 +125,7 @@ int main(int argc, char** argv) {
         params.tau = tau;
         params.num_samples = num_samples;
         params.num_chains  = num_chains;
+        params.thinning = thinning;
 
         std::mt19937_64 rng(seed);
 
@@ -159,13 +162,13 @@ int main(int argc, char** argv) {
         auto t1 = clock::now();
 
         // Calculate benchmark metrics
-        double runtime_sec =
-            std::chrono::duration<double>(t1 - t0).count();
+        double runtime_sec = std::chrono::duration<double>(t1 - t0).count();
+        long long updates_per_chain =
+            static_cast<long long>(tau) +
+            static_cast<long long>(num_samples - 1) * static_cast<long long>(thinning);
         double total_updates =
-            static_cast<double>(num_chains) *
-            static_cast<double>(num_samples) *
-            static_cast<double>(tau);
-        double updates_per_sec = total_updates / runtime_sec;
+            static_cast<double>(num_chains) * static_cast<double>(updates_per_chain);
+        double updates_per_sec = (runtime_sec > 0.0) ? (total_updates / runtime_sec) : 0.0;
 
         // Write samples if requested
         if (write_samples) {
@@ -197,6 +200,7 @@ int main(int argc, char** argv) {
             << "\"tau\":" << tau << ","
             << "\"num_samples\":" << num_samples << ","
             << "\"num_chains\":" << num_chains << ","
+            << "\"thinning\":" << thinning << ","
             << "\"seed\":" << seed << ","
             << "\"runtime_sec\":" << runtime_sec << ","
             << "\"updates_per_sec\":" << updates_per_sec
