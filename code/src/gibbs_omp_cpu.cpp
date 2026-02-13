@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <omp.h>
 
+#include "../include/gibbs_samplers.hpp"
+
 using std::vector;
 
 // --------------------------- Utilities ---------------------------
@@ -38,6 +40,52 @@ static int sample_from_probabilities(const vector<double>& p, std::mt19937_64& r
 
     return static_cast<int>(p.size() - 1);
 }
+
+struct ScanScheduler {
+    int n;
+    ScanStrategy strat;
+    std::uniform_int_distribution<int> unif;
+    int cyclic_pos = 0;
+    std::vector<int> perm;
+    int perm_pos = 0;
+
+    ScanScheduler(int n_, ScanStrategy s)
+        : n(n_), strat(s), unif(0, n_ - 1)
+    {
+        if (n <= 0) throw std::runtime_error("ScanScheduler: n must be positive");
+        if (strat == ScanStrategy::RandomPermutation) {
+            perm.resize(n);
+            std::iota(perm.begin(), perm.end(), 0);
+            perm_pos = 0; // triggers shuffle on first use
+        }
+    }
+
+    inline int next(std::mt19937_64& rng) {
+        switch (strat) {
+            case ScanStrategy::UniformRandom: {
+                return unif(rng);
+            }
+
+            case ScanStrategy::Cyclic: {
+                int i = cyclic_pos++;
+                if (cyclic_pos == n) cyclic_pos = 0;
+                return i;
+            }
+
+            case ScanStrategy::RandomPermutation: {
+                if (perm_pos == 0) {
+                    std::shuffle(perm.begin(), perm.end(), rng);
+                }
+                int i = perm[perm_pos++];
+                if (perm_pos == n) perm_pos = 0;
+                return i;
+            }
+
+            default:
+                return unif(rng);
+        }
+    }
+};
 
 // --------------------------- Precompute ---------------------------
 
@@ -128,6 +176,7 @@ static void gibbs_sampler(
     int tau,
     int num_samples,
     int thinning,
+    ScanStrategy scan,
     std::mt19937_64& rng,
     vector<vector<double>>* out,
     std::size_t out_base
@@ -139,10 +188,10 @@ static void gibbs_sampler(
     const int m = pc.m;
     const int n = pc.n;
     vector<double> c_minus_x(m);
-    std::uniform_int_distribution<int> pick_coord(0, n - 1);
+    ScanScheduler scheduler(n, scan);
 
     auto one_gibbs_step = [&]() {
-        int i = pick_coord(rng);
+        int i = scheduler.next(rng);
 
         const vector<double>& bi = pc.cols[i];
         double bi2 = pc.norms2[i];
@@ -196,8 +245,6 @@ static void gibbs_sampler(
 
 // --------------------------- Wrapper ---------------------------
 
-#include "../include/gibbs_samplers.hpp"
-
 void run_gibbs_omp_cpu(
     const std::vector<std::vector<double>>& B,
     const std::vector<double>& c,
@@ -249,6 +296,7 @@ void run_gibbs_omp_cpu(
             params.tau,
             num_samples,
             params.thinning,
+            params.scan,
             crng,
             out,
             base

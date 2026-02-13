@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <omp.h>
 
+#include "../include/gibbs_samplers.hpp"
+
 using std::vector;
 
 // --------------------------- Utilities ---------------------------
@@ -142,6 +144,7 @@ static vector<double> flatten_tables(const Precomp& pc) {
 }
 
 #pragma omp declare target
+
 static inline uint64_t xorshift64star(uint64_t& x) {
     x ^= x >> 12;
     x ^= x << 25;
@@ -160,6 +163,17 @@ static inline double rand_u01(uint64_t& x) {
     const uint64_t r = xorshift64star(x);
     return (double)(r >> 11) * (1.0 / 9007199254740992.0);
 }
+
+static inline void shuffle_perm(int* perm, int n, uint64_t& state) {
+    // Fisher–Yates shuffle
+    for (int i = n - 1; i > 0; --i) {
+        int j = rand_int(state, i + 1);
+        int tmp = perm[i];
+        perm[i] = perm[j];
+        perm[j] = tmp;
+    }
+}
+
 #pragma omp end declare target
 
 static void gibbs_gpu_multi(
@@ -167,11 +181,13 @@ static void gibbs_gpu_multi(
     int num_samples,
     int tau,
     int thinning,
+    int scan_mode,           // 0=uniform, 1=cyclic, 2=randperm
     int m, int n, int r, int L,
     const double* cols_ptr,  // [n*m]
     const double* norms_ptr, // [n]
     const int*    offs_ptr,  // [L]
     const double* tab_ptr,   // [n*r*L]
+    int* perm_ptr,           // [num_chains*n] (only used for randperm; can be nullptr otherwise)
     double* x_ptr,           // [num_chains*m] (in/out)
     double* rv_ptr,          // [num_chains*m] (in/out), residual r = c - x
     uint64_t* seed_ptr,      // [num_chains] (in/out)
@@ -179,15 +195,21 @@ static void gibbs_gpu_multi(
 ) {
     // Launch an OpenMP target kernel on the device: one team per chain, up to 256 threads per team
     #pragma omp target teams num_teams(num_chains) thread_limit(256) \
-    is_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, x_ptr, rv_ptr, seed_ptr, out_ptr)
+    is_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, perm_ptr, x_ptr, rv_ptr, seed_ptr, out_ptr)
     {
         const int chain = omp_get_team_num();
         if (chain >= num_chains) return;
 
-        // Chain's 'data region' + RNG
+        // Chain's 'data region' + RNG + scan
         double* xch  = x_ptr  + (size_t)chain * (size_t)m;
         double* rch  = rv_ptr + (size_t)chain * (size_t)m;
         uint64_t state = seed_ptr[chain];
+        int cyclic_pos = 0;
+        int perm_pos   = 0;
+        int* perm = nullptr;
+        if (scan_mode == 2 && perm_ptr) {
+            perm = perm_ptr + (size_t)chain * (size_t)n;
+        }
 
         // Shared temporaries across threads
         int i_sel = 0;
@@ -206,8 +228,30 @@ static void gibbs_gpu_multi(
                     // 1) Choose coordinate (1 thread)
                     #pragma omp single
                     {
-                        i_sel = rand_int(state, n);
-                        bi2   = norms_ptr[i_sel];
+                        if (scan_mode == 0) {
+                            // 0) uniform random scan
+                            i_sel = rand_int(state, n);
+
+                        } else if (scan_mode == 1) {
+                            // 1) cyclic scan
+                            i_sel = cyclic_pos++;
+                            if (cyclic_pos == n) cyclic_pos = 0;
+
+                        } else {
+                            // 2) random-permutation scan (shuffle per sweep)
+                            if (perm) {
+                                if (perm_pos == 0) {
+                                    shuffle_perm(perm, n, state);
+                                }
+                                i_sel = perm[perm_pos++];
+                                if (perm_pos == n) perm_pos = 0;
+                            } else {
+                                // Safety fallback (should not happen if host mapped perm_ptr correctly)
+                                i_sel = rand_int(state, n);
+                            }
+                        }
+
+                        bi2 = norms_ptr[i_sel];
                     }
 
                     // 2) Compute num = <r, b_i> (in parallel)
@@ -276,8 +320,6 @@ static void gibbs_gpu_multi(
 
 // --------------------------- Wrapper ---------------------------
 
-#include "../include/gibbs_samplers.hpp"
-
 void run_gibbs_omp_gpu(
     const std::vector<std::vector<double>>& B,
     const std::vector<double>& c,
@@ -295,6 +337,8 @@ void run_gibbs_omp_gpu(
 
     const int num_chains  = std::max(1, params.num_chains);
     const int num_samples = std::max(1, params.num_samples);
+    const int thinning = std::max(1, params.thinning);
+    const int scan_mode = static_cast<int>(params.scan);
 
     // 1) Precompute
     Precomp pc = precompute(B, params.sigma, params.tail_B, params.r);
@@ -333,6 +377,21 @@ void run_gibbs_omp_gpu(
 
     double* out_ptr = samples_out ? out_flat.data() : nullptr;
 
+    vector<int> perm_all;
+    int* perm_ptr = nullptr;
+    size_t PN = 0;
+
+    if (scan_mode == 2) { // RandomPermutation
+        PN = (size_t)num_chains * (size_t)n;
+        perm_all.resize(PN);
+        for (int ch = 0; ch < num_chains; ++ch) {
+            for (int i = 0; i < n; ++i) {
+                perm_all[(size_t)ch * (size_t)n + (size_t)i] = i;
+            }
+        }
+        perm_ptr = perm_all.data();
+    }
+
     const size_t NM = (size_t)n * (size_t)m;
     const size_t NT = (size_t)n * (size_t)pc.r * (size_t)L;
     const size_t NC = (size_t)num_chains * (size_t)m;
@@ -340,16 +399,34 @@ void run_gibbs_omp_gpu(
 
     // 6) Offload
     if (samples_out) {
-        #pragma omp target data \
-            map(to: cols_ptr[0:NM], norms_ptr[0:n], offs_ptr[0:L], tab_ptr[0:NT]) \
-            map(tofrom: x_ptr[0:NC], r_ptr[0:NC], seed_ptr[0:num_chains]) \
-            map(from: out_ptr[0:OUT]) \
-            use_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, x_ptr, r_ptr, seed_ptr, out_ptr)
-        {
-            gibbs_gpu_multi(num_chains, num_samples, params.tau, params.thinning,
-                           m, n, pc.r, L,
-                           cols_ptr, norms_ptr, offs_ptr, tab_ptr,
-                           x_ptr, r_ptr, seed_ptr, out_ptr);
+        if (scan_mode == 2) {
+            // with samples + randperm
+            #pragma omp target data \
+                map(to: cols_ptr[0:NM], norms_ptr[0:n], offs_ptr[0:L], tab_ptr[0:NT], perm_ptr[0:PN]) \
+                map(tofrom: x_ptr[0:NC], r_ptr[0:NC], seed_ptr[0:num_chains]) \
+                map(from: out_ptr[0:OUT]) \
+                use_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, perm_ptr, x_ptr, r_ptr, seed_ptr, out_ptr)
+            {
+                gibbs_gpu_multi(num_chains, num_samples, params.tau, thinning, scan_mode,
+                                m, n, pc.r, L,
+                                cols_ptr, norms_ptr, offs_ptr, tab_ptr,
+                                perm_ptr,
+                                x_ptr, r_ptr, seed_ptr, out_ptr);
+            }
+        } else {
+            // with samples + uniform/cyclic
+            #pragma omp target data \
+                map(to: cols_ptr[0:NM], norms_ptr[0:n], offs_ptr[0:L], tab_ptr[0:NT]) \
+                map(tofrom: x_ptr[0:NC], r_ptr[0:NC], seed_ptr[0:num_chains]) \
+                map(from: out_ptr[0:OUT]) \
+                use_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, x_ptr, r_ptr, seed_ptr, out_ptr)
+            {
+                gibbs_gpu_multi(num_chains, num_samples, params.tau, thinning, scan_mode,
+                                m, n, pc.r, L,
+                                cols_ptr, norms_ptr, offs_ptr, tab_ptr,
+                                nullptr,
+                                x_ptr, r_ptr, seed_ptr, out_ptr);
+            }
         }
 
         // Convert out_flat to samples_out (vector<vector<double>>)
@@ -362,17 +439,34 @@ void run_gibbs_omp_gpu(
                 for (int row = 0; row < m; ++row) dst[row] = src[row];
             }
         }
+
     } else {
-        // If we do not store the samples: map without out_ptr and call with out_ptr=nullptr
-        #pragma omp target data \
-            map(to: cols_ptr[0:NM], norms_ptr[0:n], offs_ptr[0:L], tab_ptr[0:NT]) \
-            map(tofrom: x_ptr[0:NC], r_ptr[0:NC], seed_ptr[0:num_chains]) \
-            use_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, x_ptr, r_ptr, seed_ptr)
-        {
-            gibbs_gpu_multi(num_chains, num_samples, params.tau, params.thinning,
-                           m, n, pc.r, L,
-                           cols_ptr, norms_ptr, offs_ptr, tab_ptr,
-                           x_ptr, r_ptr, seed_ptr, nullptr);
+        if (scan_mode == 2) {
+            // no samples + randperm
+            #pragma omp target data \
+                map(to: cols_ptr[0:NM], norms_ptr[0:n], offs_ptr[0:L], tab_ptr[0:NT], perm_ptr[0:PN]) \
+                map(tofrom: x_ptr[0:NC], r_ptr[0:NC], seed_ptr[0:num_chains]) \
+                use_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, perm_ptr, x_ptr, r_ptr, seed_ptr)
+            {
+                gibbs_gpu_multi(num_chains, num_samples, params.tau, thinning, scan_mode,
+                                m, n, pc.r, L,
+                                cols_ptr, norms_ptr, offs_ptr, tab_ptr,
+                                perm_ptr,
+                                x_ptr, r_ptr, seed_ptr, nullptr);
+            }
+        } else {
+            // no samples + uniform/cyclic
+            #pragma omp target data \
+                map(to: cols_ptr[0:NM], norms_ptr[0:n], offs_ptr[0:L], tab_ptr[0:NT]) \
+                map(tofrom: x_ptr[0:NC], r_ptr[0:NC], seed_ptr[0:num_chains]) \
+                use_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, x_ptr, r_ptr, seed_ptr)
+            {
+                gibbs_gpu_multi(num_chains, num_samples, params.tau, thinning, scan_mode,
+                                m, n, pc.r, L,
+                                cols_ptr, norms_ptr, offs_ptr, tab_ptr,
+                                nullptr,
+                                x_ptr, r_ptr, seed_ptr, nullptr);
+            }
         }
     }
 }

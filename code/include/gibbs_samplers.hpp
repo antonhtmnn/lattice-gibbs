@@ -3,6 +3,12 @@
 #include <vector>
 #include <random>
 
+enum class ScanStrategy : int {
+    UniformRandom = 0,
+    Cyclic = 1,
+    RandomPermutation = 2
+};
+
 struct GibbsParams {
     double sigma;
     int r;
@@ -11,6 +17,7 @@ struct GibbsParams {
     int num_samples; // Number of recorded samples per chain
     int num_chains; // Number of independent chains to run
     int thinning = 1; // keep every thinning-th sample after burn-in
+    ScanStrategy scan = ScanStrategy::UniformRandom;
 };
 
 void run_gibbs_baseline(
