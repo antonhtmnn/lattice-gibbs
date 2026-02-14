@@ -5,3 +5,5 @@ instances/
 tmp/
 data/input
 __pycache__/
+legacy-code/
+svp-playground/
