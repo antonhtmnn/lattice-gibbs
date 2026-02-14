@@ -2,20 +2,21 @@ from pathlib import Path
 import json
 import subprocess
 import numpy as np
-import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "build" / "gibbs_bench"
-RAW_DIR = ROOT / "results" / "raw"
-PROC_DIR = ROOT / "results" / "processed"
-FIGS_DIR = ROOT / "results" / "figs"
+CLI = ROOT / "build" / "gibbs_cli"
 
-for d in (RAW_DIR, PROC_DIR, FIGS_DIR):
+DATA_DIR    = ROOT / "data"
+INPUTS_DIR  = DATA_DIR / "inputs"
+OUTPUTS_DIR = DATA_DIR / "outputs"
+PLOTS_DIR   = DATA_DIR / "plots"
+
+for d in (INPUTS_DIR, OUTPUTS_DIR, PLOTS_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
 
 def write_data_file(B: np.ndarray, c: np.ndarray, x0: np.ndarray, path: Path):
-    """Stores B, c, x0 in text format, as expected by benchmark_main.cpp."""
+    """Stores B, c, x0 in text format, as expected by gibbs_cli."""
     m, n = B.shape
     assert c.shape == (m,)
     assert x0.shape == (m,)
@@ -37,7 +38,7 @@ def write_data_file(B: np.ndarray, c: np.ndarray, x0: np.ndarray, path: Path):
         f.write("\n")
 
 
-def run_single_benchmark(
+def run_gibbs(
     sampler: str,
     B: np.ndarray,
     c: np.ndarray,
@@ -57,21 +58,19 @@ def run_single_benchmark(
     collect_samples: bool = False,
 ) -> dict:
     """
-    Run the benchmark for a given sampler and configuration and return the JSON as dict.
-
-    collect_samples: if True, the C++ binary 'gibbs_bench' writes samples to a file which is
-                     loaded into a NumPy array and returned as res["samples"].
+    Run gibbs_cli for a given sampler and configuration and return the JSON as dict.
     """
     m, n = B.shape
-    data_file = RAW_DIR / f"data_m{m}_n{n}_{sampler}_seed{seed}{('_'+tag) if tag else ''}.txt"
+    tagpart = f"_{tag}" if tag else ""
+    data_file = INPUTS_DIR / f"problem_m{m}_n{n}_{sampler}_seed{seed}{tagpart}.txt"
     write_data_file(B, c, x0, data_file)
 
     samples_file = None
     if collect_samples:
-        samples_file = RAW_DIR / f"samples_m{m}_n{n}_{sampler}_seed{seed}{('_'+tag) if tag else ''}.txt"
+        samples_file = OUTPUTS_DIR / f"samples_m{m}_n{n}_{sampler}_seed{seed}{tagpart}.txt"
 
     cmd = [
-        str(BINARY),
+        str(CLI),
         sampler,
         str(m), str(n),
         f"{sigma:.17g}",

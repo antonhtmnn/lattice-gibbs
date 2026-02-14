@@ -256,7 +256,7 @@ int main(int argc, char** argv) {
         return 0;
 
     } catch (const std::exception& e) {
-        std::cerr << "Error in benchmark_main: " << e.what() << "\n";
+        std::cerr << "Error in gibbs_cli: " << e.what() << "\n";
         return 2;
     }
 }
