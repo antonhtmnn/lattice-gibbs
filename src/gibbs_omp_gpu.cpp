@@ -598,7 +598,7 @@ void run_gibbs_omp_gpu(
                 map(to: cols_ptr[0:NM], norms_ptr[0:n], offs_ptr[0:L], tab_ptr[0:NT], perm_ptr[0:PN]) \
                 map(tofrom: x_ptr[0:NC], r_ptr[0:NC], seed_ptr[0:num_chains]) \
                 map(from: out_ptr[0:OUT]) \
-                use_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, perm_ptr, x_ptr, r_ptr, seed_ptr, out_ptr)
+                use_device_addr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, perm_ptr, x_ptr, r_ptr, seed_ptr, out_ptr)
             {
                 if (rng_mode == 0) {
                     gibbs_gpu_multi_impl<PhiloxRNG>(
@@ -632,7 +632,7 @@ void run_gibbs_omp_gpu(
                 map(to: cols_ptr[0:NM], norms_ptr[0:n], offs_ptr[0:L], tab_ptr[0:NT]) \
                 map(tofrom: x_ptr[0:NC], r_ptr[0:NC], seed_ptr[0:num_chains]) \
                 map(from: out_ptr[0:OUT]) \
-                use_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, x_ptr, r_ptr, seed_ptr, out_ptr)
+                use_device_addr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, x_ptr, r_ptr, seed_ptr, out_ptr)
             {
                 if (rng_mode == 0) {
                     gibbs_gpu_multi_impl<PhiloxRNG>(
@@ -679,7 +679,7 @@ void run_gibbs_omp_gpu(
             #pragma omp target data \
                 map(to: cols_ptr[0:NM], norms_ptr[0:n], offs_ptr[0:L], tab_ptr[0:NT], perm_ptr[0:PN]) \
                 map(tofrom: x_ptr[0:NC], r_ptr[0:NC], seed_ptr[0:num_chains]) \
-                use_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, perm_ptr, x_ptr, r_ptr, seed_ptr)
+                use_device_addr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, perm_ptr, x_ptr, r_ptr, seed_ptr)
             {
                 if (rng_mode == 0) {
                     gibbs_gpu_multi_impl<PhiloxRNG>(
@@ -712,7 +712,7 @@ void run_gibbs_omp_gpu(
             #pragma omp target data \
                 map(to: cols_ptr[0:NM], norms_ptr[0:n], offs_ptr[0:L], tab_ptr[0:NT]) \
                 map(tofrom: x_ptr[0:NC], r_ptr[0:NC], seed_ptr[0:num_chains]) \
-                use_device_ptr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, x_ptr, r_ptr, seed_ptr)
+                use_device_addr(cols_ptr, norms_ptr, offs_ptr, tab_ptr, x_ptr, r_ptr, seed_ptr)
             {
                 if (rng_mode == 0) {
                     gibbs_gpu_multi_impl<PhiloxRNG>(
