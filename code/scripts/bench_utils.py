@@ -51,6 +51,7 @@ def run_single_benchmark(
     num_chains: int = 1,
     scan: str = "uniform",
     thinning: int = 1,
+    gpu_rng: str | None = None,
     seed: int,
     tag: str = "",
     collect_samples: bool = False,
@@ -72,19 +73,21 @@ def run_single_benchmark(
     cmd = [
         str(BINARY),
         sampler,
-        str(m),
-        str(n),
+        str(m), str(n),
         f"{sigma:.17g}",
         str(r),
         str(tail_B),
         str(tau),
         str(num_samples),
         str(num_chains),
-        str(scan),
-        str(thinning),
-        str(seed),
-        str(data_file),
+        scan,
     ]
+
+    if gpu_rng is not None:
+        cmd.append(gpu_rng)
+
+    cmd += [str(thinning), str(seed), str(data_file)]
+
     if samples_file is not None:
         cmd.append(str(samples_file))
 

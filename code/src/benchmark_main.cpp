@@ -16,8 +16,8 @@ using Samples = std::vector<Vector>;
 static void usage(const char* prog) {
     std::cerr
         << "Usage: " << prog
-        << " sampler m n sigma r tail_B tau num_samples num_chains scan thinning seed [data.txt] [samples.txt]\n"
-        << "  sampler      : baseline | omp_cpu | omp_gpu | ...\n"
+        << " sampler m n sigma r tail_B tau num_samples num_chains scan [gpu_rng] thinning seed [data.txt] [samples.txt]\n"
+        << "  sampler      : baseline | omp_cpu | omp_gpu\n"
         << "  m, n         : lattice dimension (rows, cols of B)\n"
         << "  sigma        : smoothing parameter\n"
         << "  r            : refinement parameter\n"
@@ -26,6 +26,7 @@ static void usage(const char* prog) {
         << "  num_samples  : number of recorded samples per chain\n"
         << "  num_chains   : number of independent chains\n"
         << "  scan         : uniform | cyclic | randperm\n"
+        << "  gpu_rng      : philox | xoshiro | pcg   (optional; only used by omp_gpu)\n"
         << "  thinning     : keep every thinning-th sample after burn-in\n"
         << "  seed         : RNG seed (unsigned long long)\n"
         << "  data.txt     : optional; if given, read B,c,x0 from file\n"
@@ -69,17 +70,26 @@ static void read_data_from_file(
     }
 }
 
+static bool is_int_str(const char* s) {
+    if (!s || !*s) return false;
+    if (*s == '-' || *s == '+') ++s;
+    if (!*s) return false;
+    for (; *s; ++s) if (*s < '0' || *s > '9') return false;
+    return true;
+}
+
 static ScanStrategy parse_scan(const std::string& s) {
-    if (s == "uniform" || s == "random" || s == "uniform_random") {
-        return ScanStrategy::UniformRandom;
-    }
-    if (s == "cyclic" || s == "systematic") {
-        return ScanStrategy::Cyclic;
-    }
-    if (s == "randperm" || s == "random_permutation" || s == "shuffle") {
-        return ScanStrategy::RandomPermutation;
-    }
+    if (s == "uniform") return ScanStrategy::UniformRandom;
+    if (s == "cyclic")  return ScanStrategy::Cyclic;
+    if (s == "randperm")return ScanStrategy::RandomPermutation;
     throw std::runtime_error("Unknown scan strategy: " + s);
+}
+
+static GpuRng parse_gpu_rng(const std::string& s) {
+    if (s == "philox")  return GpuRng::Philox;
+    if (s == "xoshiro") return GpuRng::Xoshiro256pp;
+    if (s == "pcg")     return GpuRng::PCG32;
+    throw std::runtime_error("Unknown gpu_rng: " + s);
 }
 
 static const char* scan_to_string(ScanStrategy sc) {
@@ -109,8 +119,18 @@ int main(int argc, char** argv) {
         int tau = std::stoi(argv[argi++]);
         int num_samples = std::stoi(argv[argi++]);
         int num_chains  = std::stoi(argv[argi++]);
-        std::string scan_name = argv[argi++];
-        int thinning    = std::stoi(argv[argi++]);
+
+        std::string scan_str = argv[argi++];
+        ScanStrategy scan = parse_scan(scan_str);
+
+        // Optional: gpu_rng (only if next token is NOT an integer)
+        GpuRng gpu_rng = GpuRng::Philox;
+        if (argi < argc && !is_int_str(argv[argi])) {
+            std::string rng_str = argv[argi++];
+            gpu_rng = parse_gpu_rng(rng_str);
+        }
+
+        int thinning = std::stoi(argv[argi++]);
         unsigned long long seed = std::stoull(argv[argi++]);
 
         std::string data_file;
@@ -149,7 +169,8 @@ int main(int argc, char** argv) {
         params.tau = tau;
         params.num_samples = num_samples;
         params.num_chains  = num_chains;
-        params.scan = parse_scan(scan_name);
+        params.scan = scan;
+        params.gpu_rng = gpu_rng;
         params.thinning = thinning;
 
         std::mt19937_64 rng(seed);
