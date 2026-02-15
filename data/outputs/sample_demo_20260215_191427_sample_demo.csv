@@ -1,0 +1,3 @@
+sampler,m,n,sigma,r,tail_B,tau,num_samples,num_chains,scan,thinning,seed,runtime_sec,updates_per_sec,gpu_rng,wall_sec,case_tag
+omp_gpu,1,1,4.0,16,20,100,100,100,uniform,10,42,0.279277,390293.505084,philox,0.43059111000002304,20260215_191427_sample_demo_n1_omp_gpu
+omp_gpu,2,2,4.0,16,20,100,100,100,uniform,10,42,0.185152,588704.036602,philox,0.3267813540005591,20260215_191427_sample_demo_n2_omp_gpu
