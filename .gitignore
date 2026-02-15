@@ -3,7 +3,7 @@ build/
 .venv/
 instances/
 tmp/
-data/input
+data/inputs/
 __pycache__/
 legacy-code/
 svp-playground/
