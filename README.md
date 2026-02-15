@@ -1,0 +1,243 @@
+# lattice-gibbs
+
+Efficient **Gibbs samplers for the discrete Gaussian on lattices**, implemented in **C++** with
+- a **serial CPU** variant (`baseline`)
+- an **OpenMP CPU** variant (`omp_cpu`)
+- an **OpenMP GPU offload** variant (`omp_gpu`)
+
+A small command-line tool runs the samplers and prints a single JSON record per run.
+A Python wrapper generates inputs, calls the CLI, and stores outputs/plots.
+
+---
+
+## Repository layout
+
+```
+.
+├── CMakeLists.txt
+├── include/
+│   └── gibbs_samplers.hpp
+├── src/
+│   ├── gibbs_cli.cpp
+│   ├── gibbs_baseline.cpp
+│   ├── gibbs_omp_cpu.cpp
+│   └── gibbs_omp_gpu.cpp
+├── scripts/
+│   └── lattice_gibbs.py
+├── notebooks/
+│   └── *.ipynb
+└── data/
+    ├── inputs/     # generated problem instances (B,c,x0)
+    ├── outputs/    # CSV/JSONL from runs
+    └── plots/      # figures (pdf/png)
+```
+
+---
+
+## How it is layered
+
+1. **C++ core** (`src/gibbs_*.cpp`, interface in `include/gibbs_samplers.hpp`)  
+   Implements the actual Gibbs updates and variants.
+
+2. **CLI** (`src/gibbs_cli.cpp` → `build/gibbs_cli`)  
+   - parses parameters,
+   - optionally reads `B,c,x0` from a file,
+   - runs the selected sampler,
+   - prints exactly **one JSON** line to `stdout`,
+   - optionally writes samples to a file.
+
+3. **Python wrapper** (`scripts/lattice_gibbs.py`)  
+   - writes `B,c,x0` into `data/inputs/`,
+   - calls `build/gibbs_cli`,
+   - stores run outputs into `data/outputs/`,
+   - returns results as a Python `dict` (and optionally the samples as a NumPy array).
+
+4. **Notebooks** (`notebooks/*.ipynb`)  
+   Use the Python wrapper for reproducible experiments and plots (`data/plots/`).
+
+---
+
+## Build
+
+### Requirements
+- CMake ≥ 3.20
+- C++20 compiler
+- For GPU offloading: **NVIDIA HPC SDK** (`nvc++`) with OpenMP target offload enabled
+
+### Build commands (from repo root)
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+```
+
+Binary:
+
+```bash
+./build/gibbs_cli
+```
+
+### Offload control (debugging)
+Disable GPU offload (useful to isolate offload-related issues):
+
+```bash
+export OMP_TARGET_OFFLOAD=DISABLED
+```
+
+Require GPU offload:
+
+```bash
+export OMP_TARGET_OFFLOAD=MANDATORY
+```
+
+---
+
+## Run via CLI (`build/gibbs_cli`)
+
+### Usage
+
+```text
+Usage: gibbs_cli sampler m n sigma r tail_B tau num_samples num_chains scan [gpu_rng] thinning seed [data.txt] [samples.txt]
+  sampler      : baseline | omp_cpu | omp_gpu
+  m, n         : lattice dimension (rows, cols of B)
+  sigma        : smoothing parameter
+  r            : refinement parameter
+  tail_B       : truncation parameter B (must be even)
+  tau          : burn-in steps per chain
+  num_samples  : number of recorded samples per chain
+  num_chains   : number of independent chains
+  scan         : uniform | cyclic | randperm
+  gpu_rng      : philox | xoshiro | pcg   (optional; only used by omp_gpu)
+  thinning     : keep every thinning-th sample after burn-in
+  seed         : RNG seed (unsigned long long)
+  data.txt     : optional; if given, read B,c,x0 from file
+                 layout: B(m*n) row-major, then c(m), then x0(m)
+  samples.txt  : optional; if given, store recorded samples in this file
+```
+
+### Examples
+
+**1) Minimal run (no input file, no samples):**
+```bash
+./build/gibbs_cli baseline 64 64 4.0 16 20 10 100 1 uniform 1 42
+```
+
+**2) GPU run with explicit GPU RNG:**
+```bash
+./build/gibbs_cli omp_gpu 64 64 4.0 16 20 10 100 8 uniform philox 1 42
+```
+
+**3) Provide an input file and store samples:**
+```bash
+./build/gibbs_cli omp_gpu 64 64 4.0 16 20 10 100 8 randperm philox 1 42 \
+  data/inputs/problem_m64_n64_seed42.txt \
+  data/outputs/samples_m64_n64_seed42.txt
+```
+
+### CLI output contract
+- `stdout`: exactly **one JSON object** (one line).
+- `stderr`: errors/warnings/debug output.
+
+---
+
+## Input file format (`data.txt`)
+
+If `data.txt` is provided, the CLI reads:
+
+1. `B` as **m lines**, each with **n floats** (row-major)
+2. blank line
+3. `c` as **one line** with **m floats**
+4. blank line
+5. `x0` as **one line** with **m floats**
+
+This is exactly what the Python wrapper writes.
+
+---
+
+## Use from Python / notebooks
+
+### Directory conventions
+
+`lattice_gibbs.py` should define and create:
+
+```python
+ROOT = Path(__file__).resolve().parents[1]
+CLI = ROOT / "build" / "gibbs_cli"
+
+DATA_DIR    = ROOT / "data"
+INPUTS_DIR  = DATA_DIR / "inputs"
+OUTPUTS_DIR = DATA_DIR / "outputs"
+PLOTS_DIR   = DATA_DIR / "plots"
+```
+
+### Import in notebooks
+
+Notebooks live in `notebooks/`, the wrapper lives in `scripts/`.
+In a notebook:
+
+```python
+from pathlib import Path
+import sys
+
+ROOT = Path("..").resolve()                 # repo root
+sys.path.insert(0, str(ROOT / "scripts"))   # allow `import lattice_gibbs`
+
+import lattice_gibbs as lg
+```
+
+### Minimal Python usage
+
+```python
+import numpy as np
+
+n = 64
+B  = np.eye(n, dtype=float)
+c  = np.zeros(n, dtype=float)
+x0 = np.zeros(n, dtype=float)
+
+res = lg.run_gibbs(
+    sampler="omp_gpu",
+    B=B, c=c, x0=x0,
+    sigma=4.0,
+    r=16,
+    tail_B=20,
+    tau=10,
+    num_samples=200,
+    num_chains=8,
+    scan="uniform",
+    thinning=1,
+    seed=42,
+    gpu_rng="philox",        # only used by omp_gpu
+    collect_samples=False,   # True -> writes + loads samples
+    tag="smoke",
+)
+
+print(res["sampler"], res.get("runtime_sec"))
+```
+
+### What gets written where
+- Generated instances (`B,c,x0`): `data/inputs/`
+- Run outputs (recommended: CSV + optional JSONL): `data/outputs/`
+- Figures: `data/plots/`
+
+---
+
+## Scan strategies
+
+- `uniform`: random coordinate each step  
+- `cyclic`: deterministic 0..n−1 repeat  
+- `randperm`: shuffle a permutation per sweep, then iterate it  
+
+Note: in **1D** (`n=1`), `cyclic` and `randperm` are equivalent.
+
+---
+
+## GPU RNG selection (omp_gpu only)
+
+For reproducible and meaningful GPU comparisons, `omp_gpu` supports:
+
+- `philox`: counter-based, parallel-friendly
+- `xoshiro`: fast state-based generator
+- `pcg`: compact state, good statistical quality
+
+`baseline` and `omp_cpu` intentionally keep their existing RNGs; RNG switching is only for `omp_gpu`.
