@@ -61,8 +61,15 @@ A Python wrapper generates inputs, calls the CLI, and stores outputs/plots.
 
 ### Requirements
 - CMake ≥ 3.20
-- C++20 compiler
-- For GPU offloading: **NVIDIA HPC SDK** (`nvc++`) with OpenMP target offload enabled
+- NVIDIA HPC SDK (NVHPC) with `nvc++` (C++20) and OpenMP target offload support
+- For running `omp_gpu`: an NVIDIA GPU supported by your NVHPC installation + appropriate driver/runtime
+
+### NVIDIA GPU architecture (`-gpu=ccXY`)
+The build is GPU-architecture-specific. `-gpu=cc120` targets compute capability 12.0.
+If your NVIDIA GPU has a different compute capability, change `ccXY` in `CMakeLists.txt` accordingly.
+
+### Other compilers
+Building with other compilers is currently not guaranteed and may require small compatibility fixes.
 
 ### Build commands (from repo root)
 
@@ -78,17 +85,13 @@ Binary:
 ```
 
 ### Offload control (debugging)
-Disable GPU offload (useful to isolate offload-related issues):
+You can disable offload at runtime:
 
 ```bash
 export OMP_TARGET_OFFLOAD=DISABLED
 ```
 
-Require GPU offload:
-
-```bash
-export OMP_TARGET_OFFLOAD=MANDATORY
-```
+This makes OpenMP target regions execute on the host (useful to isolate offload-related issues).
 
 ---
 
@@ -214,11 +217,6 @@ res = lg.run_gibbs(
 
 print(res["sampler"], res.get("runtime_sec"))
 ```
-
-### What gets written where
-- Generated instances (`B,c,x0`): `data/inputs/`
-- Run outputs (recommended: CSV + optional JSONL): `data/outputs/`
-- Figures: `data/plots/`
 
 ---
 
