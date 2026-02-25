@@ -4,6 +4,7 @@ build/
 instances/
 tmp/
 data/inputs/
+data/outputs/
 __pycache__/
 legacy-code/
 svp-playground/
