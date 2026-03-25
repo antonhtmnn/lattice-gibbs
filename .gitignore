@@ -1,7 +1,6 @@
 build/
 .vscode/
 .venv/
-instances/
 tmp/
 data/inputs/
 data/outputs/
