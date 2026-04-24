@@ -19,17 +19,22 @@ A Python wrapper generates inputs, calls the CLI, and stores outputs/plots.
 │   └── gibbs_samplers.hpp
 ├── src/
 │   ├── gibbs_cli.cpp
+│   ├── gibbs_svp.cpp
 │   ├── gibbs_baseline.cpp
 │   ├── gibbs_omp_cpu.cpp
 │   └── gibbs_omp_gpu.cpp
 ├── scripts/
 │   └── lattice_gibbs.py
 ├── notebooks/
-│   └── *.ipynb
+│   ├── svp_challenge.ipynb
+│   ├── svp_challenge_README.md
+│   └── *.ipynb                 # correctness, convergence, performance tests
 └── data/
-    ├── inputs/     # generated problem instances (B,c,x0)
-    ├── outputs/    # CSV/JSONL from runs
-    └── plots/      # figures (pdf/png)
+    ├── inputs/         # generated problem instances (B,c,x0)
+    ├── outputs/        # CSV/JSONL from runs
+    ├── svp_challenge/  # TU Darmstadt SVP challenge input files
+    ├── svp_runs/       # per-run folders produced by svp_challenge.ipynb
+    └── plots/          # figures (pdf/png)
 ```
 
 ---
@@ -46,14 +51,22 @@ A Python wrapper generates inputs, calls the CLI, and stores outputs/plots.
    - prints exactly **one JSON** line to `stdout`,
    - optionally writes samples to a file.
 
-3. **Python wrapper** (`scripts/lattice_gibbs.py`)  
+3. **SVP driver binary** (`src/gibbs_svp.cpp` → `build/gibbs_svp`)
+   A specialized binary used by the SVP challenge notebook. It
+   streams live progress events during long-running searches and
+   tracks the current best (shortest) non-zero lattice vector.
+   See the SVP challenge section below.
+
+4. **Python wrapper** (`scripts/lattice_gibbs.py`)
    - writes `B,c,x0` into `data/inputs/`,
    - calls `build/gibbs_cli`,
    - stores run outputs into `data/outputs/`,
    - returns results as a Python `dict` (and optionally the samples as a NumPy array).
 
-4. **Notebooks** (`notebooks/*.ipynb`)  
+5. **Notebooks** (`notebooks/*.ipynb`)
    Use the Python wrapper for reproducible experiments and plots (`data/plots/`).
+   Covers correctness, convergence and performance tests, plus the SVP
+   challenge application.
 
 ---
 
@@ -63,6 +76,7 @@ A Python wrapper generates inputs, calls the CLI, and stores outputs/plots.
 - CMake ≥ 3.20
 - NVIDIA HPC SDK (NVHPC) with `nvc++` (C++20) and OpenMP target offload support
 - For running `omp_gpu`: an NVIDIA GPU supported by your NVHPC installation + appropriate driver/runtime
+- For the SVP challenge notebook: `fpylll` (installed into your Python environment)
 
 ### NVIDIA GPU architecture (`-gpu=ccXY`)
 The build is GPU-architecture-specific. `-gpu=cc120` targets compute capability 12.0.
@@ -78,10 +92,11 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
-Binary:
+Binaries:
 
 ```bash
-./build/gibbs_cli
+./build/gibbs_cli    # generic sampler CLI
+./build/gibbs_svp    # SVP challenge driver binary
 ```
 
 ### Offload control (debugging)
@@ -239,3 +254,28 @@ For reproducible and meaningful GPU comparisons, `omp_gpu` supports:
 - `pcg`: compact state, good statistical quality
 
 `baseline` and `omp_cpu` intentionally keep their existing RNGs; RNG switching is only for `omp_gpu`.
+
+---
+
+## SVP challenge application
+
+Beyond the generic sampler CLI, the repository ships a dedicated
+driver for the **Shortest Vector Problem** on [TU Darmstadt SVP
+challenge](https://latticechallenge.org/svp-challenge/index.php)
+instances. It reduces the input basis, then applies our Gibbs
+sampler under a geometric `sigma`-shrinking schedule, searching for
+short non-zero lattice vectors under a target bound.
+
+The driver is split into two parts:
+
+- **C++ binary** `build/gibbs_svp` — runs a single sigma stage,
+  keeps chain state across batches within the stage, and streams
+  live progress events plus new-best-vector events to stdout.
+- **Notebook** `notebooks/svp_challenge.ipynb` — loads a challenge
+  file, performs LLL/BKZ reduction via `fpylll`, orchestrates the
+  sigma schedule, invokes the binary per stage, renders a live plot,
+  and manages stopping criteria (bound reached, stagnation, flat
+  window, sample cap, manual skip).
+
+For setup, usage, stopping rules, output layout, and plot details,
+see **`notebooks/svp_challenge_README.md`**.
