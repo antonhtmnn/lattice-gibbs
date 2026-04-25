@@ -110,6 +110,48 @@ This makes OpenMP target regions execute on the host (useful to isolate offload-
 
 ---
 
+## Reference environment
+
+All experiments reported in the accompanying bachelor's thesis were
+carried out on the following machine. This is provided as a reference
+point for reproducibility; the code itself is not tied to this
+configuration.
+
+### Hardware
+
+| Component | Specification |
+|---|---|
+| CPU | AMD Ryzen 5 1600 (6 cores / 12 threads, 3.2–3.6 GHz, Zen 1 / `znver1`) |
+| Memory | 16 GiB DDR4-3200 (2 × 8 GiB) |
+| GPU | NVIDIA GeForce RTX 5090, 32 GiB GDDR7, compute capability 12.0 |
+| Mainboard | ASRock B450M Pro4 (PCIe 3.0 x16 link to GPU) |
+| GPU driver | 590.48.01 |
+
+> **PCIe note.** The RTX 5090 supports PCIe 5.0, but the AM4 mainboard
+> and Ryzen 1600 CPU limit the host–device link to PCIe 3.0 x16
+> (≈ 16 GB/s peak). This dominates the cost of `omp_gpu` runs that
+> transfer samples back to the host.
+
+### Software
+
+| Tool | Version |
+|---|---|
+| OS / kernel | Arch Linux, 6.12.57-1-lts |
+| NVIDIA HPC SDK (`nvc++`) | 25.11-0 |
+| CMake | 3.20+ |
+| CPython | 3.14.2 |
+| `numpy` | 2.4.1 |
+| `scipy` | 1.17.0 |
+| `pandas` | 3.0.0 |
+| `matplotlib` | 3.10.8 |
+| `fpylll` | 0.6.4 |
+
+All three sampler variants (`baseline`, `omp_cpu`, `omp_gpu`) are
+compiled with `nvc++` under C++20; the GPU build uses `-gpu=cc120`
+matching compute capability 12.0.
+
+---
+
 ## Run via CLI (`build/gibbs_cli`)
 
 ### Usage
